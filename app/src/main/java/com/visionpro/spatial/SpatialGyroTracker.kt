@@ -50,8 +50,8 @@ class SpatialGyroTracker(
 
         val dYaw = normalizeAngle(latestRawYaw - baseYaw)
         val dPitch = normalizeAngle(latestRawPitch - basePitch)
-        smoothYaw += (dYaw - smoothYaw) * 0.22f
-        smoothPitch += (dPitch - smoothPitch) * 0.22f
+        smoothYaw += (dYaw - smoothYaw) * 0.16f
+        smoothPitch += (dPitch - smoothPitch) * 0.16f
         onPoseChanged(smoothYaw, smoothPitch)
     }
 

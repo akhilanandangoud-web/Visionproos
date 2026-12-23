@@ -35,5 +35,5 @@ jobs:
       - name: Upload VisionProOS APK
         uses: actions/upload-artifact@v4
         with:
-          name: VisionProOS-v1.0-APK
+          name: VisionProOS-v2.0-APK
           path: app/build/outputs/apk/debug/app-debug.apk

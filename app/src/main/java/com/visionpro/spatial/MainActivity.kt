@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -24,6 +26,9 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -32,9 +37,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewLeft: PreviewView
     private lateinit var previewRight: PreviewView
     private lateinit var spatialStage: FrameLayout
+    private lateinit var stereoMirror: StereoMirrorView
     private lateinit var homeDock: LinearLayout
     private lateinit var cursorOverlay: SpatialCursorOverlay
     private lateinit var tvHudStatus: TextView
+    private lateinit var tvMiniClock: TextView
     private lateinit var btnVrToggle: TextView
     private lateinit var btnCamFlip: TextView
 
@@ -42,6 +49,8 @@ class MainActivity : AppCompatActivity() {
     private var handTracker: HandPinchTracker? = null
     private lateinit var voiceController: SpatialVoiceController
     private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var clockTick: Runnable? = null
 
     private val windows = mutableListOf<SpatialWindowView>()
     private var curYaw = 0f
@@ -67,9 +76,13 @@ class MainActivity : AppCompatActivity() {
             onCommand = { cmd -> runOnUiThread { handleVoiceCommand(cmd) } }
         )
         handTracker = HandPinchTracker(this) { state ->
-            runOnUiThread { cursorOverlay.updateHand(state); handleHandPinch(state) }
+            runOnUiThread {
+                cursorOverlay.updateHand(state)
+                handleHandPinch(state)
+            }
         }
 
+        startMiniClock()
         if (hasPermissions()) startCamera() else requestPermissions()
     }
 
@@ -77,9 +90,21 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() { gyroTracker.stop(); super.onPause() }
 
     override fun onDestroy() {
+        clockTick?.let { uiHandler.removeCallbacks(it) }
         gyroTracker.stop(); voiceController.stop(); handTracker?.close()
         cameraExecutor.shutdown(); windows.forEach { it.cleanup() }
         super.onDestroy()
+    }
+
+    private fun startMiniClock() {
+        val fmt = SimpleDateFormat("hh:mm a  •  EEE, MMM d", Locale.getDefault())
+        val r = object : Runnable {
+            override fun run() {
+                tvMiniClock.text = fmt.format(Date())
+                uiHandler.postDelayed(this, 10000L)
+            }
+        }
+        clockTick = r; uiHandler.post(r)
     }
 
     private fun hasPermissions(): Boolean =
@@ -109,12 +134,25 @@ class MainActivity : AppCompatActivity() {
         spatialStage = FrameLayout(this).apply { clipChildren = false }
         rootContainer.addView(spatialStage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
+        stereoMirror = StereoMirrorView(this, spatialStage).apply { visibility = View.GONE }
+        rootContainer.addView(stereoMirror, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
+
         homeDock = buildVisionOsHomeDock()
-        rootContainer.addView(homeDock, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        rootContainer.addView(homeDock, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ).apply { topMargin = dp(18) })
+
+        tvMiniClock = TextView(this).apply {
+            text = "00:00"; setTextColor(Color.WHITE); textSize = 11f; paint.isFakeBoldText = true
+            setPadding(dp(11), dp(6), dp(11), dp(6)); background = glassPillBg("#AA141824")
+        }
+        rootContainer.addView(tvMiniClock, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START
+        ).apply { leftMargin = dp(14); topMargin = dp(10) })
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8)); background = glassPillBg("#AA141722"); elevation = dp(12).toFloat()
+            setPadding(dp(8), dp(5), dp(8), dp(5)); background = glassPillBg("#B8141824"); elevation = dp(14).toFloat()
         }
         btnVrToggle = hudChip("🥽 AR") { toggleVrMode() }
         btnCamFlip = hudChip("🔄 Rear") { flipCamera() }
@@ -123,18 +161,17 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(hudChip("🎯 Center") { gyroTracker.recenter(); tvHudStatus.text = "Recentered in 3D space" })
         topBar.addView(hudChip("⊞ Apps") { toggleHomeDock() })
         topBar.addView(hudChip("🎙") { voiceController.startOnce() })
-
         rootContainer.addView(topBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(36) })
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END
+        ).apply { rightMargin = dp(14); topMargin = dp(10) })
 
         tvHudStatus = TextView(this).apply {
-            text = "visionOS Ready • Pinch fingers in view or tap Apps"
-            setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(14), dp(7), dp(14), dp(7)); background = glassPillBg("#9912141E")
+            text = "Pinch thumb + index to click • Drag title bar or white pill to move"
+            setTextColor(Color.WHITE); textSize = 10.5f; setPadding(dp(12), dp(5), dp(12), dp(5)); background = glassPillBg("#9912141E")
         }
         rootContainer.addView(tvHudStatus, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(24) })
+        ).apply { bottomMargin = dp(8) })
 
         cursorOverlay = SpatialCursorOverlay(this)
         rootContainer.addView(cursorOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -142,64 +179,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun glassPillBg(colorHex: String) = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE; cornerRadius = dp(24).toFloat()
-        setColor(Color.parseColor(colorHex)); setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+        shape = GradientDrawable.RECTANGLE; cornerRadius = dp(20).toFloat()
+        setColor(Color.parseColor(colorHex)); setStroke(dp(1), Color.parseColor("#66FFFFFF"))
     }
 
     private fun hudChip(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label; setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(10), dp(6), dp(10), dp(6))
-        background = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = dp(16).toFloat(); setColor(Color.parseColor("#2AFFFFFF")) }
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+        text = label; setTextColor(Color.WHITE); textSize = 11f; setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = dp(14).toFloat(); setColor(Color.parseColor("#2AFFFFFF")) }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) }
         setOnClickListener { onClick() }
     }
 
     private fun buildVisionOsHomeDock(): LinearLayout {
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(22), dp(20), dp(22), dp(20))
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE; cornerRadius = dp(34).toFloat()
-                setColor(Color.parseColor("#78181C28")); setStroke(dp(1), Color.parseColor("#66FFFFFF"))
+                shape = GradientDrawable.RECTANGLE; cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#90161A26")); setStroke(dp(1), Color.parseColor("#77FFFFFF"))
             }
-            elevation = dp(16).toFloat()
+            elevation = dp(18).toFloat()
         }
         container.addView(TextView(this).apply {
-            text = "VisionProOS"; setTextColor(Color.WHITE); textSize = 16f; paint.isFakeBoldText = true; setPadding(0, 0, 0, dp(14))
+            text = "VisionProOS"; setTextColor(Color.WHITE); textSize = 13f; paint.isFakeBoldText = true; setPadding(0, 0, 0, dp(8))
         })
         val grid = GridLayout(this).apply { columnCount = 3; rowCount = 2 }
         val apps = listOf(
-            Triple("youtube", "▶", "YouTube"), Triple("safari", "🧭", "Safari"), Triple("notes", "📝", "Notes"),
-            Triple("clock", "🕒", "Clock"), Triple("calc", "🧮", "Calc"), Triple("close_all", "✕", "Clear")
+            Triple("youtube", "▶", "YouTube"), Triple("markets", "📈", "Markets"), Triple("safari", "🧭", "Safari"),
+            Triple("notes", "📝", "Notes"), Triple("clock", "🕒", "Clock"), Triple("calc", "🧮", "Calc")
         )
-        val colors = listOf("#DC2626", "#2563EB", "#D97706", "#0F172A", "#4F46E5", "#334155")
+        val colors = listOf("#DC2626", "#10B981", "#2563EB", "#D97706", "#0F172A", "#4F46E5")
         apps.forEachIndexed { idx, (id, icon, name) ->
             val tile = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(10), dp(8), dp(10), dp(8))
-                setOnClickListener { if (id == "close_all") clearAllWindows() else openSpatialWindow(id, name) }
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener { openSpatialWindow(id, name) }
             }
             val circle = TextView(this).apply {
-                text = icon; textSize = 24f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+                text = icon; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL; setColor(Color.parseColor(colors[idx])); setStroke(dp(1), Color.parseColor("#88FFFFFF"))
                 }
-                elevation = dp(8).toFloat()
+                elevation = dp(6).toFloat()
             }
-            tile.addView(circle, LinearLayout.LayoutParams(dp(58), dp(58)))
-            tile.addView(TextView(this).apply { text = name; setTextColor(Color.WHITE); textSize = 12f; setPadding(0, dp(6), 0, 0) })
+            tile.addView(circle, LinearLayout.LayoutParams(dp(48), dp(48)))
+            tile.addView(TextView(this).apply { text = name; setTextColor(Color.WHITE); textSize = 11f; setPadding(0, dp(4), 0, 0) })
             grid.addView(tile)
         }
         container.addView(grid)
         return container
     }
 
-    private fun toggleHomeDock() { homeDock.visibility = if (homeDock.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    private fun toggleHomeDock() {
+        homeDock.visibility = if (homeDock.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        if (homeDock.visibility == View.VISIBLE) homeDock.bringToFront()
+    }
 
     private fun toggleVrMode() {
         vrMode = !vrMode
         btnVrToggle.text = if (vrMode) "🥽 VR" else "🥽 AR"
         previewRight.visibility = if (vrMode) View.VISIBLE else View.GONE
         cursorOverlay.vrStereoMode = vrMode
-        requestedOrientation = if (vrMode) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val halfW = (rootContainer.width / 2).coerceAtLeast(1)
+        stereoMirror.layoutParams = FrameLayout.LayoutParams(halfW, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END)
+        spatialStage.layoutParams = FrameLayout.LayoutParams(
+            if (vrMode) halfW else FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START
+        )
+        stereoMirror.mirroring = vrMode
         tvHudStatus.text = if (vrMode) "VR Headset Stereo Mode ON" else "Handheld AR Passthrough ON"
+        updateSpatialPositions()
         startCamera()
     }
 
@@ -211,21 +258,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSpatialWindow(appId: String, title: String) {
         homeDock.visibility = View.GONE
-        val offsetYaw = when (windows.size % 3) { 0 -> curYaw; 1 -> curYaw + 0.42f; else -> curYaw - 0.42f }
+        val dm = resources.displayMetrics
+        val screenH = rootContainer.height.takeIf { it > 0 } ?: dm.heightPixels
+        val screenW = (if (vrMode) rootContainer.width / 2 else rootContainer.width).takeIf { it > 0 } ?: dm.widthPixels
+
+        val maxH = (screenH * 0.62f).toInt()
+        val cardH = when (appId) {
+            "youtube", "markets", "safari" -> maxH
+            "clock" -> (screenH * 0.44f).toInt()
+            else -> (screenH * 0.58f).toInt()
+        }
+        val cardW = when (appId) {
+            "youtube", "markets", "safari" -> (cardH * 1.55f).toInt().coerceAtMost((screenW * 0.72f).toInt())
+            "clock" -> (cardH * 1.65f).toInt()
+            else -> (cardH * 1.15f).toInt().coerceAtMost((screenW * 0.62f).toInt())
+        }
+
+        val offsetYaw = when (windows.size % 3) { 0 -> curYaw; 1 -> curYaw + 0.36f; else -> curYaw - 0.36f }
         val win = SpatialWindowView(
-            context = this, appId = appId, title = title, anchorYaw = offsetYaw, anchorPitch = curPitch,
-            onClose = { w -> spatialStage.removeView(w); windows.remove(w); if (windows.isEmpty()) homeDock.visibility = View.VISIBLE },
+            context = this, appId = appId, title = title,
+            cardW = cardW, cardH = cardH,
+            anchorYaw = offsetYaw, anchorPitch = curPitch,
+            onClose = { w ->
+                spatialStage.removeView(w); windows.remove(w)
+                if (windows.isEmpty()) homeDock.visibility = View.VISIBLE
+            },
             onDragDelta = { w, dx, dy ->
-                val dm = resources.displayMetrics
-                w.anchorYaw += (dx / (dm.widthPixels * 0.9f))
-                w.anchorPitch -= (dy / (dm.heightPixels * 0.9f))
+                w.anchorYaw += (dx / (screenW * 0.85f))
+                w.anchorPitch -= (dy / (screenH * 0.85f))
                 updateSpatialPositions()
             }
         )
         windows.add(win)
-        spatialStage.addView(win, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        spatialStage.addView(win, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ).apply { topMargin = dp(12) })
         updateSpatialPositions()
-        tvHudStatus.text = "Opened $title in 3D space"
+        tvHudStatus.text = "Opened $title • Drag title bar or white pill • Use − / + to resize"
     }
 
     private fun clearAllWindows() {
@@ -236,25 +305,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSpatialPositions() {
         val dm = resources.displayMetrics
-        val pxPerRadX = dm.widthPixels * 1.15f
-        val pxPerRadY = dm.heightPixels * 1.05f
+        val stageW = if (vrMode) dm.widthPixels * 0.5f else dm.widthPixels.toFloat()
+        val pxPerRadX = stageW * 0.90f
+        val pxPerRadY = dm.heightPixels * 0.75f
         if (homeDock.visibility == View.VISIBLE) {
-            homeDock.translationX = (-curYaw * pxPerRadX * 0.55f).coerceIn(-dm.widthPixels * 0.8f, dm.widthPixels * 0.8f)
-            homeDock.translationY = (curPitch * pxPerRadY * 0.55f).coerceIn(-dm.heightPixels * 0.6f, dm.heightPixels * 0.6f)
-            homeDock.rotationY = (curYaw * 14f).coerceIn(-22f, 22f)
+            homeDock.translationX = (-curYaw * pxPerRadX * 0.35f).coerceIn(-stageW * 0.5f, stageW * 0.5f)
+            homeDock.translationY = (curPitch * pxPerRadY * 0.30f).coerceIn(-dm.heightPixels * 0.25f, dm.heightPixels * 0.25f)
+            homeDock.rotationY = (curYaw * 10f).coerceIn(-16f, 16f)
+            homeDock.scaleX = if (vrMode) 0.72f else 1f; homeDock.scaleY = if (vrMode) 0.72f else 1f
         }
         for (w in windows) {
             val relYaw = w.anchorYaw - curYaw
             val relPitch = w.anchorPitch - curPitch
-            w.translationX = relYaw * pxPerRadX; w.translationY = -relPitch * pxPerRadY
-            w.rotationY = (-relYaw * 18f).coerceIn(-28f, 28f); w.rotationX = (relPitch * 12f).coerceIn(-20f, 20f)
-            w.scaleX = if (vrMode) 0.72f else 1f; w.scaleY = if (vrMode) 0.72f else 1f
+            w.translationX = relYaw * pxPerRadX
+            w.translationY = -relPitch * pxPerRadY
+            w.rotationY = (-relYaw * 15f).coerceIn(-24f, 24f)
+            w.rotationX = (relPitch * 10f).coerceIn(-16f, 16f)
+            val baseS = if (vrMode) 0.74f else 1f
+            w.scaleX = baseS * w.userScale
+            w.scaleY = baseS * w.userScale
         }
     }
 
     private fun handleHandPinch(state: HandPinchState) {
         if (!state.detected) { wasPinching = false; return }
-        val sx = state.normX * rootContainer.width; val sy = state.normY * rootContainer.height
+        val viewW = (if (vrMode) rootContainer.width * 0.5f else rootContainer.width.toFloat())
+        val viewH = rootContainer.height.toFloat()
+        val mapped = cursorOverlay.mapToView(state.normX, state.normY, state.frameW, state.frameH, viewW, viewH)
+        val sx = mapped.x; val sy = mapped.y
         val now = SystemClock.uptimeMillis()
         if (state.isPinching && !wasPinching) {
             val ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, sx, sy, 0)
@@ -273,6 +351,7 @@ class MainActivity : AppCompatActivity() {
         val c = raw.lowercase().trim()
         when {
             c.contains("youtube") -> openSpatialWindow("youtube", "YouTube")
+            c.contains("market") || c.contains("stock") || c.contains("chart") -> openSpatialWindow("markets", "Markets")
             c.contains("safari") || c.contains("browser") || c.contains("google") -> openSpatialWindow("safari", "Safari")
             c.contains("note") -> openSpatialWindow("notes", "Notes")
             c.contains("clock") || c.contains("time") -> openSpatialWindow("clock", "Clock")
