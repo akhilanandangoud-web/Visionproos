@@ -290,7 +290,7 @@ class MainActivity : AppCompatActivity() {
 
         val offsetYaw = when (windows.size % 3) { 0 -> curYaw; 1 -> curYaw + 0.38f; else -> curYaw - 0.38f }
         val win = SpatialWindowView(
-            context = this, appId = appId, title = title,
+            context = this, appId = appId, windowTitle = title,
             cardW = cardW, cardH = cardH,
             anchorYaw = offsetYaw, anchorPitch = curPitch,
             onClose = { w ->
