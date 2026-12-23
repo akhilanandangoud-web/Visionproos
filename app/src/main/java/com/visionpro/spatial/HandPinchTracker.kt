@@ -11,6 +11,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
 data class HandPinchState(
@@ -30,6 +31,7 @@ class HandPinchTracker(
 ) {
     private var landmarker: HandLandmarker? = null
     @Volatile var enabled: Boolean = true
+    private val busy = AtomicBoolean(false)
     private var lastFrameMs = 0L
     private var lastFrameW = 1
     private var lastFrameH = 1
@@ -48,8 +50,11 @@ class HandPinchTracker(
                 .setMinHandDetectionConfidence(0.50f)
                 .setMinTrackingConfidence(0.50f)
                 .setMinHandPresenceConfidence(0.50f)
-                .setResultListener { result, _ -> handleResult(result) }
-                .setErrorListener { }
+                .setResultListener { result, _ ->
+                    busy.set(false)
+                    handleResult(result)
+                }
+                .setErrorListener { busy.set(false) }
                 .build()
             landmarker = HandLandmarker.createFromOptions(context, opts)
         } catch (_: Throwable) { landmarker = null }
@@ -58,21 +63,27 @@ class HandPinchTracker(
     fun processFrame(imageProxy: ImageProxy, mirrorX: Boolean) {
         if (!enabled || landmarker == null) { imageProxy.close(); return }
         val now = SystemClock.uptimeMillis()
-        if (now - lastFrameMs < 36L) { imageProxy.close(); return }
+        if (now - lastFrameMs < 66L || !busy.compareAndSet(false, true)) {
+            imageProxy.close(); return
+        }
         lastFrameMs = now
         try {
             val bmp = imageProxy.toBitmap()
             val rot = imageProxy.imageInfo.rotationDegrees
-            val mat = Matrix().apply {
-                if (rot != 0) postRotate(rot.toFloat())
-                if (mirrorX) postScale(-1f, 1f, bmp.width / 2f, bmp.height / 2f)
-            }
-            val upright = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mat, true)
-            if (upright !== bmp) bmp.recycle()
+            val upright = if (rot != 0 || mirrorX) {
+                val mat = Matrix().apply {
+                    if (rot != 0) postRotate(rot.toFloat())
+                    if (mirrorX) postScale(-1f, 1f, bmp.width / 2f, bmp.height / 2f)
+                }
+                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mat, false).also {
+                    if (it !== bmp) bmp.recycle()
+                }
+            } else bmp
             lastFrameW = upright.width.coerceAtLeast(1)
             lastFrameH = upright.height.coerceAtLeast(1)
             landmarker?.detectAsync(BitmapImageBuilder(upright).build(), now)
         } catch (_: Throwable) {
+            busy.set(false)
         } finally { imageProxy.close() }
     }
 
@@ -92,11 +103,11 @@ class HandPinchTracker(
         val thumb = lm[4]; val index = lm[8]
         val rawX = ((thumb.x() + index.x()) * 0.5f).coerceIn(0f, 1f)
         val rawY = ((thumb.y() + index.y()) * 0.5f).coerceIn(0f, 1f)
-        smoothX += (rawX - smoothX) * 0.48f
-        smoothY += (rawY - smoothY) * 0.48f
+        smoothX += (rawX - smoothX) * 0.55f
+        smoothY += (rawY - smoothY) * 0.55f
 
         val dist = hypot((thumb.x() - index.x()).toDouble(), (thumb.y() - index.y()).toDouble()).toFloat()
-        val rawPinch = if (wasPinching) dist < 0.080f else dist < 0.056f
+        val rawPinch = if (wasPinching) dist < 0.088f else dist < 0.060f
         if (rawPinch && !wasPinching) {
             pinchConfirmFrames++
             if (pinchConfirmFrames >= 2) wasPinching = true
